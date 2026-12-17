@@ -106,9 +106,20 @@ export default function ReceivingPage() {
         results.push({ streamId: stream.id, hash: null, error: message });
       }
     }
+    // Results are committed to state before the refetch below, and nothing
+    // in the refresh path (triggered here, by the manual Refresh button, or
+    // by the background stale-tab refetch in useStreams) touches
+    // withdrawAllResults/withdrawAllStatus, so the panel stays on screen
+    // while the list updates. A failed refetch shouldn't erase a
+    // already-reported withdraw outcome, so it's isolated in its own catch.
     setWithdrawAllResults(results);
     setWithdrawAllStatus("done");
-    await refetch();
+    try {
+      await refetch();
+    } catch {
+      // Swallow: the withdraw-all outcome above is still valid and shown;
+      // the list will pick up the latest state on the next successful refresh.
+    }
   }
 
   return (
@@ -144,9 +155,14 @@ export default function ReceivingPage() {
 
       {withdrawAllStatus === "done" && (
         <div className="mb-4 rounded-xl border border-border bg-background/50 px-4 py-3 text-sm">
-          <p className="mb-2 font-medium text-primary">
+          <p className="mb-2 flex items-center gap-2 font-medium text-primary">
             Withdraw All results ({withdrawAllResults.filter((r) => r.hash).length} succeeded,{" "}
             {withdrawAllResults.filter((r) => r.error).length} failed)
+            {isLoading && (
+              <span className="inline-flex items-center gap-1 text-xs font-normal text-muted">
+                <Spinner size="sm" /> Refreshing list…
+              </span>
+            )}
           </p>
           {withdrawAllResults.length === 0 ? (
             <p className="text-muted">Nothing was withdrawable.</p>

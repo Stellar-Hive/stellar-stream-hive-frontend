@@ -34,3 +34,12 @@ export function groupOutgoingByToken(streams: Stream[]): OutgoingTotal[] {
 
   return [...groups.values()];
 }
+
+/**
+ * Same per-token grouping as `groupOutgoingByToken`, but for streams that haven't started
+ * accruing yet (status "scheduled"). Kept as a separate total so a sender can see upcoming
+ * deposits without them being blended into the in-progress/completed commitment figure.
+ */
+export function groupScheduledByToken(streams: Stream[]): OutgoingTotal[] {
+  return groupOutgoingByToken(streams.filter((s) => s.status === "scheduled"));
+}

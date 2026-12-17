@@ -15,10 +15,12 @@ export interface StreamCardProps {
   /** Which side of the stream the current viewer is on, to decide what to emphasize. */
   role: "sender" | "recipient";
   actions?: React.ReactNode;
+  /** True when this is the live stream (across the current list) that will end soonest. */
+  isNextToEnd?: boolean;
 }
 
 /** A compact summary card for a stream, used on the Sending and Receiving pages. */
-export function StreamCard({ stream, role, actions }: StreamCardProps) {
+export function StreamCard({ stream, role, actions, isNextToEnd = false }: StreamCardProps) {
   const counterpartLabel = role === "sender" ? "Recipient" : "Sender";
   const counterpartAddress = role === "sender" ? stream.recipient : stream.sender;
   const isLive = stream.status === "active" || stream.status === "cliff";
@@ -55,6 +57,12 @@ export function StreamCard({ stream, role, actions }: StreamCardProps) {
         </div>
         <StreamStatusBadge status={stream.status} />
       </div>
+
+      {isNextToEnd ? (
+        <span className="w-fit rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">
+          Next to end
+        </span>
+      ) : null}
 
       {hasValidEndDate && endLabel ? (
         <p className="text-xs text-muted" title={format(endDate, "PPpp")}>

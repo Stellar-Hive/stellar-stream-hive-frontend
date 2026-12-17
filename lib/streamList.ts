@@ -109,6 +109,22 @@ export function streamListParamsToSearchParams(state: StreamListParams): URLSear
   return params;
 }
 
+/**
+ * Picks the id of the sent stream that will end soonest among the still-live ones (scheduled,
+ * cliff, or active -- i.e. not yet completed or cancelled). Ties on `endLedger` are broken by
+ * stream id (ascending) so the choice is stable across re-fetches that reorder the input array.
+ * Returns null when there's no live stream to highlight.
+ */
+export function nextEndingStreamId(streams: Stream[]): string | null {
+  const live = streams.filter((s) => matchesFilter(s, "live"));
+  if (live.length === 0) return null;
+  const [next] = [...live].sort((a, b) => {
+    if (a.endLedger !== b.endLedger) return a.endLedger - b.endLedger;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  return next?.id ?? null;
+}
+
 export function countByFilter(streams: Stream[]): Record<StreamFilter, number> {
   return {
     all: streams.length,
