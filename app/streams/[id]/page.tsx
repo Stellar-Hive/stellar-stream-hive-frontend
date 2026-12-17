@@ -1,8 +1,9 @@
 "use client";
 
-import { use } from "react";
+import { use, useEffect } from "react";
 import { format } from "date-fns";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useStream } from "@/hooks/useStream";
 import { useWallet } from "@/hooks/useWallet";
 import { StreamStatusBadge } from "@/components/stream/StreamStatusBadge";
@@ -14,10 +15,45 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { csvFilename, streamToCsv, streamToJson } from "@/lib/streamList";
 import type { Stream } from "@/types";
 
+/**
+ * Canonicalizes a stream id route param: the contract and indexer key
+ * streams by a plain non-negative integer, so "007" and "7" refer to the
+ * same stream but aren't equal as strings/lookup keys. Returns the id
+ * unchanged when it isn't a decimal integer with leading zeros.
+ */
+function canonicalStreamId(rawId: string): string {
+  if (!/^\d+$/.test(rawId)) return rawId;
+  try {
+    return BigInt(rawId).toString();
+  } catch {
+    return rawId;
+  }
+}
+
 export default function StreamDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = use(params);
-  const { stream, isLoading, error, notConfigured, refetch } = useStream(id);
+  const { id: rawId } = use(params);
+  const router = useRouter();
+  const id = canonicalStreamId(rawId);
+  const hasLeadingZeros = id !== rawId;
+
+  useEffect(() => {
+    if (hasLeadingZeros) {
+      router.replace(`/streams/${id}`);
+    }
+  }, [hasLeadingZeros, id, router]);
+
+  const { stream, isLoading, error, pendingIndex, notConfigured, refetch } = useStream(id);
   const wallet = useWallet();
+
+  if (hasLeadingZeros) {
+    // Redirecting to the canonical URL; avoid flashing a "not found" state
+    // for the non-canonical id in the meantime.
+    return (
+      <div className="mx-auto flex max-w-4xl justify-center px-4 py-24">
+        <Spinner size="lg" />
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (
@@ -33,6 +69,22 @@ export default function StreamDetailPage({ params }: { params: Promise<{ id: str
         <EmptyState
           title="Contracts not yet configured"
           description="The Stream contract ID hasn't been set for this environment yet. Once the stellar-stream-hive-contract repo deploys to testnet, set NEXT_PUBLIC_STREAM_CONTRACT_ID to view live stream data here."
+        />
+      </div>
+    );
+  }
+
+  if (pendingIndex) {
+    return (
+      <div className="mx-auto max-w-4xl px-4 py-16 sm:px-6">
+        <EmptyState
+          title="Still indexing this stream"
+          description="This stream was just created and may take a moment for the indexer to pick it up. Try refreshing in a few seconds — if this ID came from somewhere else, double-check it's correct."
+          action={
+            <button type="button" onClick={refetch} className="btn-primary">
+              Refresh
+            </button>
+          }
         />
       </div>
     );
