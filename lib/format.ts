@@ -241,3 +241,113 @@ export function formatTimeAgo(thenMs: number, nowMs: number): string {
   if (hours < 24) return `${hours}h ago`;
   return `${Math.floor(hours / 24)}d ago`;
 }
+
+/** Value returned when a timestamp cannot be formatted (missing, NaN, etc). */
+export const DATE_UNAVAILABLE = "Unavailable";
+
+/**
+ * Formats a timestamp (ms since epoch) that is normally derived from a ledger
+ * close-time estimate. The estimate can be `null`/`undefined` (e.g. before the
+ * first ledger snapshot resolves) or an invalid number, in which case this
+ * returns {@link DATE_UNAVAILABLE} instead of rendering a JS "Invalid Date"
+ * string to the user.
+ */
+export function formatLedgerEstimatedDate(
+  estimateMs: number | null | undefined,
+  options?: Intl.DateTimeFormatOptions
+): string {
+  if (estimateMs === null || estimateMs === undefined || !Number.isFinite(estimateMs)) {
+    return DATE_UNAVAILABLE;
+  }
+  const date = new Date(estimateMs);
+  if (Number.isNaN(date.getTime())) return DATE_UNAVAILABLE;
+  return new Intl.DateTimeFormat(
+    "en-US",
+    options ?? { dateStyle: "medium", timeStyle: "short" }
+  ).format(date);
+}
+
+/** Default threshold above which {@link formatAbbreviatedTokenAmount} abbreviates. */
+export const DEFAULT_ABBREVIATION_THRESHOLD = 100_000;
+
+/**
+ * Formats a base-unit amount as an abbreviated token balance (e.g. "1.2K",
+ * "3.4M") once the human (decimal) value reaches `threshold`, which defaults
+ * to {@link DEFAULT_ABBREVIATION_THRESHOLD} but can be overridden per caller
+ * (e.g. a denser table view vs. a prominent balance display). Below the
+ * threshold the exact, non-abbreviated string is returned. The full,
+ * non-abbreviated string is always returned alongside it as `exact` so
+ * callers can keep an accessible exact representation (e.g. via `title` or
+ * `aria-label`) even when the abbreviated form is shown.
+ */
+export function formatAbbreviatedTokenAmount(
+  amount: bigint,
+  decimals: number = STROOP_DECIMALS,
+  threshold: number = DEFAULT_ABBREVIATION_THRESHOLD
+): { display: string; exact: string; abbreviated: boolean } {
+  const exact = formatBaseUnits(amount, decimals);
+  const factor = decimalsFactor(decimals);
+  const negative = amount < 0n;
+  const abs = negative ? -amount : amount;
+  const whole = Number(abs / factor) + Number(abs % factor) / Number(factor);
+
+  if (whole < threshold) {
+    return { display: exact, exact, abbreviated: false };
+  }
+
+  const units: [number, string][] = [
+    [1_000_000_000, "B"],
+    [1_000_000, "M"],
+    [1_000, "K"],
+  ];
+  for (const [unitValue, suffix] of units) {
+    if (whole >= unitValue) {
+      const scaled = whole / unitValue;
+      const display = `${negative ? "-" : ""}${scaled.toFixed(scaled < 10 ? 2 : 1)}${suffix}`;
+      return { display, exact, abbreviated: true };
+    }
+  }
+
+  return { display: exact, exact, abbreviated: false };
+}
+
+/**
+ * Formats a base-unit amount for a "copy to clipboard" action, preserving
+ * every decimal digit of precision (unlike the abbreviated/rounded display
+ * value from {@link formatAbbreviatedTokenAmount} or {@link formatTokenAmount}
+ * with a reduced `maxDecimals`). The result is a plain, ungrouped decimal
+ * string that round-trips through {@link parseAmountToBaseUnits} back to the
+ * exact same BigInt, for tokens with zero, seven, or higher decimal
+ * precision.
+ */
+export function formatBaseUnitsForCopy(amount: bigint, decimals: number = STROOP_DECIMALS): string {
+  return formatBaseUnits(amount, decimals, { maxDecimals: decimals, minDecimals: 0, grouped: false });
+}
+
+const HOURS_PER_DAY = 24;
+
+/**
+ * Formats an elapsed duration in milliseconds as "Xd Yh Zm", correctly
+ * carrying over past the first day (e.g. 30 hours -> "1d 6h", not "30h" or a
+ * wrapped "6h"). Omits leading zero units (e.g. under a day shows "Yh Zm";
+ * under an hour shows "Zm"), and handles exact day/hour boundaries (e.g.
+ * exactly 24h shows "1d", not "1d 0h 0m" or "24h").
+ */
+export function formatElapsedDuration(elapsedMs: number): string {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return "0m";
+
+  const totalMinutes = Math.floor(elapsedMs / MINUTE_MS);
+  const minutes = totalMinutes % 60;
+  const totalHours = Math.floor(totalMinutes / 60);
+  const hours = totalHours % HOURS_PER_DAY;
+  const days = Math.floor(totalHours / HOURS_PER_DAY);
+
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days}d`);
+  // Only show hours/minutes once they are non-zero, except minutes are
+  // always shown when nothing larger is non-zero (e.g. "0m" for < 1 minute).
+  if (hours > 0) parts.push(`${hours}h`);
+  if (minutes > 0 || parts.length === 0) parts.push(`${minutes}m`);
+
+  return parts.join(" ");
+}
