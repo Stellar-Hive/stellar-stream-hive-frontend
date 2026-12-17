@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { formatDistanceToNow } from "date-fns";
 import { fetchPlatformStats, isApiConfigured } from "@/lib/api";
 import { formatNumber } from "@/lib/format";
 import { Card } from "@/components/ui/Card";
@@ -10,26 +11,44 @@ import type { PlatformStats } from "@/types";
 /**
  * Platform-wide stats sourced from the indexer API. If the API is not
  * configured or unreachable, this shows an honest "not available yet" state
- * rather than fabricating numbers.
+ * rather than fabricating numbers. This widget owns its own fetch/error/retry
+ * state entirely — a failure here never touches the landing page's demo
+ * simulator, which has no data dependency on this component.
  */
 export function PlatformStats() {
   const [stats, setStats] = useState<PlatformStats | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
 
-  useEffect(() => {
+  const load = useCallback(() => {
     let cancelled = false;
-    fetchPlatformStats().then((result) => {
-      if (!cancelled) {
+    setIsLoading(true);
+    setFailed(false);
+    fetchPlatformStats()
+      .then((result) => {
+        if (cancelled) return;
         setStats(result);
-        setIsLoading(false);
-      }
-    });
+        setFailed(result === null);
+        if (result !== null) {
+          setLastFetchedAt(Date.now());
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setFailed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
+      });
     return () => {
       cancelled = true;
     };
   }, []);
 
-  if (isLoading) {
+  useEffect(() => load(), [load]);
+
+  if (isLoading && !stats) {
     return (
       <div className="flex justify-center py-10">
         <Spinner />
@@ -40,29 +59,50 @@ export function PlatformStats() {
   if (!stats) {
     return (
       <div className="rounded-2xl border border-dashed border-border px-6 py-10 text-center text-sm text-muted">
-        {isApiConfigured()
-          ? "Platform stats are temporarily unavailable."
-          : "Platform stats will appear here once the Stellar Stream Hive API is deployed."}
+        <p>
+          {isApiConfigured()
+            ? "Platform stats are temporarily unavailable."
+            : "Platform stats will appear here once the Stellar Stream Hive API is deployed."}
+        </p>
+        {isApiConfigured() && failed && (
+          <button type="button" onClick={load} className="btn-secondary mt-4 px-3 py-1.5 text-xs">
+            Retry
+          </button>
+        )}
       </div>
     );
   }
 
   return (
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-      <StatCard label="Streams created" value={formatNumber(stats.totalStreams)} />
-      <StatCard label="Active streams" value={formatNumber(stats.totalActiveStreams)} />
-      {/*
-       * `total_streamed` from the API (/stats) sums raw base units across ALL
-       * tokens, regardless of their decimal precision or symbol. Formatting it
-       * as 7-decimal XLM would be wrong whenever non-XLM tokens are present.
-       * We display it as plain base units with an honest label so no misleading
-       * token symbol or decimal conversion is applied.
-       * See: stellar-stream-hive-api /stats endpoint docs for the wire format.
-       */}
-      <StatCard
-        label="Total streamed (base units, all tokens)"
-        value={formatNumber(BigInt(stats.totalStreamedBaseUnits))}
-      />
+    <div>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <StatCard label="Streams created" value={formatNumber(stats.totalStreams)} />
+        <StatCard label="Active streams" value={formatNumber(stats.totalActiveStreams)} />
+        {/*
+         * `total_streamed` from the API (/stats) sums raw base units across ALL
+         * tokens, regardless of their decimal precision or symbol. Formatting it
+         * as 7-decimal XLM would be wrong whenever non-XLM tokens are present.
+         * We display it as plain base units with an honest label so no misleading
+         * token symbol or decimal conversion is applied.
+         * See: stellar-stream-hive-api /stats endpoint docs for the wire format.
+         */}
+        <StatCard
+          label="Total streamed (base units, all tokens)"
+          value={formatNumber(BigInt(stats.totalStreamedBaseUnits))}
+        />
+      </div>
+      <div className="mt-3 flex items-center justify-center gap-3 text-xs text-muted">
+        {lastFetchedAt && <span>Snapshot updated {formatDistanceToNow(lastFetchedAt, { addSuffix: true })}</span>}
+        {failed && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="text-danger">Refresh failed, showing last known snapshot.</span>
+            <button type="button" onClick={load} className="font-medium text-accent hover:underline">
+              Retry
+            </button>
+          </>
+        )}
+      </div>
     </div>
   );
 }
