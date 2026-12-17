@@ -76,15 +76,22 @@ export function formatBaseUnits(
     fracDigits = fracDigits.slice(0, -1);
   }
 
-  const wholeStr = grouped ? groupThousands(whole.toString()) : whole.toString();
+  // Intl.NumberFormat can format a BigInt directly, so the exact integer
+  // value never passes through a JS `number` (which loses precision above
+  // Number.MAX_SAFE_INTEGER). The locale is pinned to "en-US" (never the
+  // runtime/browser default) so grouping separators are consistent between
+  // server- and client-rendered output.
+  const wholeStr = grouped ? BASE_UNITS_GROUPING_FORMAT.format(whole) : whole.toString();
   const sign = negative ? "-" : "";
 
   return fracDigits.length > 0 ? `${sign}${wholeStr}.${fracDigits}` : `${sign}${wholeStr}`;
 }
 
-function groupThousands(digits: string): string {
-  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-}
+/** Explicit-locale, grouping-only formatter for the whole-number part of a base-unit amount. */
+const BASE_UNITS_GROUPING_FORMAT = new Intl.NumberFormat("en-US", {
+  useGrouping: true,
+  maximumFractionDigits: 0,
+});
 
 /** Formats a base-unit amount with a trailing token symbol, e.g. "12.3456789 XLM". */
 export function formatTokenAmount(
