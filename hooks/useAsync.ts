@@ -1,11 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface UseAsyncResult<T> {
   data: T | null;
   isLoading: boolean;
   error: string | null;
+  /** True when `data` is a previously-successful snapshot and the most recent refresh attempt failed. */
+  isStaleData: boolean;
   refetch: () => Promise<void>;
 }
 
@@ -25,6 +27,9 @@ export function useAsync<T>(
   const [data, setData] = useState<T | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [isStaleData, setIsStaleData] = useState(false);
+  const dataRef = useRef<T | null>(null);
+  dataRef.current = data;
 
   const load = useCallback(
     async (isStale: () => boolean = () => false) => {
@@ -34,10 +39,14 @@ export function useAsync<T>(
         const result = await loadFn(isStale);
         if (isStale()) return;
         setData(result);
+        setIsStaleData(false);
       } catch (err) {
         if (isStale()) return;
         setError(onError(err));
-        setData(null);
+        // Keep the last successful snapshot visible on a transient failure
+        // instead of blanking the view; callers can inspect isStaleData to
+        // show a "showing last known data" notice and offer a manual retry.
+        setIsStaleData(dataRef.current !== null);
       } finally {
         if (!isStale()) setIsLoading(false);
       }
@@ -56,5 +65,5 @@ export function useAsync<T>(
 
   const refetch = useCallback(() => load(), [load]);
 
-  return { data, isLoading, error, refetch };
+  return { data, isLoading, error, isStaleData, refetch };
 }

@@ -5,12 +5,15 @@ import { useAsync } from "@/hooks/useAsync";
 import { fetchStreamById } from "@/lib/api";
 import { fetchStreamOnChain, isStreamContractConfigured } from "@/lib/contracts";
 import type { Stream } from "@/types";
+import { useWallet } from "@/hooks/useWallet";
 
 export interface UseStreamResult {
   stream: Stream | null;
   isLoading: boolean;
   error: string | null;
   notConfigured: boolean;
+  /** True when a background refresh failed but `stream` is still the last successful snapshot. */
+  isStaleData: boolean;
   refetch: () => Promise<void>;
 }
 
@@ -24,7 +27,11 @@ const STALE_MS = 30_000;
  */
 export function useStream(id: string): UseStreamResult {
   const [notConfigured, setNotConfigured] = useState(false);
-  const lastFetchedAtRef = useRef<number | null>(null);
+  // The connected wallet's address determines which role-dependent controls
+  // (withdraw/cancel) are eligible. When it changes — e.g. the user switches
+  // Freighter accounts, going from sender to recipient on the same stream —
+  // re-run the fetch so role-dependent UI isn't left stale.
+  const { publicKey } = useWallet();
 
   const result = useAsync(
     async (isStale: () => boolean) => {
@@ -47,8 +54,15 @@ export function useStream(id: string): UseStreamResult {
       }
       return fromChain;
     },
-    [id]
+    [id, publicKey]
   );
 
-  return { stream: result.data, isLoading: result.isLoading, error: result.error, notConfigured, refetch: result.refetch };
+  return {
+    stream: result.data,
+    isLoading: result.isLoading,
+    error: result.error,
+    notConfigured,
+    isStaleData: result.isStaleData,
+    refetch: result.refetch,
+  };
 }
