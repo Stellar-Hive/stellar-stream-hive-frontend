@@ -17,6 +17,12 @@ export interface ScheduleInputProps {
   onCliffDateChange: (date: Date | null) => void;
   endDate: Date;
   onEndDateChange: (date: Date) => void;
+  /**
+   * Optional ref forwarded to the start-date input so parent components can
+   * programmatically focus this field (e.g. from an "Edit" button in the
+   * confirm panel — see #367).
+   */
+  inputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
 function toLocalInputValue(date: Date): string {
@@ -38,6 +44,7 @@ export function ScheduleInput({
   onCliffDateChange,
   endDate,
   onEndDateChange,
+  inputRef,
 }: ScheduleInputProps) {
   const [reference, setReference] = useState<LedgerSnapshot | null>(null);
   const [hasCliff, setHasCliff] = useState(cliffDate !== null);
@@ -147,6 +154,7 @@ export function ScheduleInput({
           </label>
           <input
             id="start-date"
+            ref={inputRef}
             type="datetime-local"
             value={toLocalInputValue(startDate)}
             onChange={(e) => applyLocalValue("start", e.target.value, onStartDateChange)}

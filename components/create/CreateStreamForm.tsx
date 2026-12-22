@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect, useMemo } from "react";
+import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useWallet } from "@/hooks/useWallet";
 import { RecipientInput } from "@/components/create/RecipientInput";
@@ -30,10 +30,17 @@ import { formatRateFromBaseUnits, stellarExpertTxUrl } from "@/lib/format";
 import { parseStreamPrefill, hasAnyPrefillValue } from "@/lib/createStreamPrefill";
 import { clearStreamDraft, loadStreamDraft, saveStreamDraft } from "@/lib/createStreamDraft";
 import { recordRecentRecipient } from "@/lib/recentRecipients";
+import { fetchStreamById } from "@/lib/api";
 import type { TokenInfo } from "@/types";
 import { ONE_DAY_MS } from "@/lib/constants";
 
 type Status = "idle" | "creating" | "success" | "error";
+
+/**
+ * The field IDs that map a confirm-step "Edit" button back to the form field
+ * to focus when the user returns to the form panel.
+ */
+type EditableFieldId = "recipient-field" | "amount-field" | "schedule-field" | "cancellable-field";
 
 export function CreateStreamForm() {
   // Remounting the fields is the simplest full reset: every input, the token lookup and the
@@ -88,6 +95,29 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
   const confirmSummaryRef = useRef<HTMLDivElement>(null);
   const submitButtonRef = useRef<HTMLButtonElement>(null);
   const preConfirmFocusRef = useRef<HTMLElement | null>(null);
+  // AbortController used to cancel polling when the component unmounts or the user navigates away.
+  const pollAbortRef = useRef<AbortController | null>(null);
+
+  // #366 – wallet key snapshotted at the moment the user opens the confirm panel.
+  // If the connected account changes before they sign, we detect it and require a fresh review.
+  const confirmedWithKeyRef = useRef<string | null>(null);
+
+  // #367 – when the user clicks "Edit" on a confirm-step row, record which field to focus
+  // so we can programmatically scroll and focus it once the form panel is visible again.
+  const pendingFocusFieldRef = useRef<EditableFieldId | null>(null);
+
+  // Refs for the first focusable element inside each field wrapper, so "Edit" in the confirm
+  // panel can jump straight to the right input.
+  const recipientFocusRef = useRef<HTMLInputElement | null>(null);
+  const amountFocusRef = useRef<HTMLInputElement | null>(null);
+  const scheduleFocusRef = useRef<HTMLInputElement | null>(null);
+  const cancellableFocusRef = useRef<HTMLInputElement | null>(null);
+
+  // #365 – once a stream is confirmed on-chain, poll the indexer until it appears,
+  // then surface a direct link. `streamIndexId` holds the id once found.
+  const [streamIndexId, setStreamIndexId] = useState<string | null>(null);
+  const [isIndexPending, setIsIndexPending] = useState(false);
+  const indexPollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isRecipientValid =
     isValidRecipientAddress(recipient) && checkRecipientNotSender(recipient, wallet.publicKey).ok;
@@ -173,12 +203,74 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
     }
   }, [confirmStep]);
 
+  // #367 – when the form panel re-appears after an edit action, focus the target field
+  useEffect(() => {
+    if (confirmStep) return; // only act once we're back on the form panel
+    const fieldId = pendingFocusFieldRef.current;
+    if (!fieldId) return;
+    pendingFocusFieldRef.current = null;
+
+    const refMap: Record<EditableFieldId, React.RefObject<HTMLInputElement | null>> = {
+      "recipient-field": recipientFocusRef,
+      "amount-field": amountFocusRef,
+      "schedule-field": scheduleFocusRef,
+      "cancellable-field": cancellableFocusRef,
+    };
+    const target = refMap[fieldId]?.current;
+    if (target) {
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      target.focus();
+    }
+  }, [confirmStep]);
+
+  // Clean up any in-flight index poll on unmount
+  useEffect(() => {
+    return () => {
+      if (indexPollRef.current !== null) clearTimeout(indexPollRef.current);
+      pollAbortRef.current?.abort();
+    };
+  }, []);
+
+  // #365 – poll the indexer until the confirmed stream can be matched to an id
+  const startIndexPoll = useCallback((streamId: string) => {
+    setIsIndexPending(true);
+    setStreamIndexId(null);
+
+    const MAX_ATTEMPTS = 20;
+    const POLL_INTERVAL_MS = 3_000;
+    let attempts = 0;
+
+    async function poll() {
+      attempts++;
+      try {
+        const stream = await fetchStreamById(streamId);
+        if (stream) {
+          setStreamIndexId(stream.id);
+          setIsIndexPending(false);
+          return;
+        }
+      } catch {
+        // Indexer unavailable — keep polling
+      }
+      if (attempts < MAX_ATTEMPTS) {
+        indexPollRef.current = setTimeout(poll, POLL_INTERVAL_MS);
+      } else {
+        // Give up gracefully; the user can still navigate via the "View stream" button
+        setIsIndexPending(false);
+      }
+    }
+
+    indexPollRef.current = setTimeout(poll, POLL_INTERVAL_MS);
+  }, []);
+
   function handleSubmitClick() {
     if (!canSubmit) {
       setShowValidationErrors(true);
       return;
     }
     preConfirmFocusRef.current = document.activeElement as HTMLElement | null;
+    // #366 – snapshot the account key at review time
+    confirmedWithKeyRef.current = wallet.publicKey;
     setShowValidationErrors(false);
     setConfirmStep(true);
   }
@@ -189,7 +281,26 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
     (preConfirmFocusRef.current ?? submitButtonRef.current)?.focus();
   }
 
+  // #367 – called from an "Edit" button in the confirm panel
+  function handleEditField(fieldId: EditableFieldId) {
+    pendingFocusFieldRef.current = fieldId;
+    setConfirmStep(false);
+    setError(null);
+  }
+
   async function handleConfirm() {
+    // #366 – if the wallet account changed since the user clicked "Review", reject the
+    // submission and send them back to review under the new account.
+    if (wallet.publicKey !== confirmedWithKeyRef.current) {
+      setError(
+        "The connected account changed since you last reviewed the stream details. " +
+          "Please review and confirm again under the new account."
+      );
+      setConfirmStep(false);
+      setShowValidationErrors(false);
+      return;
+    }
+
     if (!canSubmit) {
       // Defensive: something (e.g. wallet disconnecting) could have invalidated the form
       // while the confirm step was open.
@@ -237,6 +348,8 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
       clearStreamDraft();
       // Only a confirmed creation counts as a recent recipient.
       recordRecentRecipient(recipient);
+      // #365 – start polling the indexer for this stream's id
+      startIndexPoll(created.streamId);
     } catch (err) {
       if (err instanceof TransactionTimeoutError) {
         setTimedOutHash(err.hash);
@@ -248,7 +361,11 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // Success screen – #365: show a stream-detail link once indexing catches up
+  // -------------------------------------------------------------------------
   if (status === "success" && result) {
+    const explorerUrl = stellarExpertTxUrl(result.hash, STELLAR_EXPERT_NETWORK);
     return (
       <div role="status" className="card mx-auto max-w-lg border-primary/30 bg-primary/5 text-center">
         <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-primary/15 text-primary">
@@ -260,22 +377,36 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
         <p className="mt-2 text-sm text-muted">
           Your stream is live and will begin accruing for the recipient as scheduled.
         </p>
-        {(() => {
-          const explorerUrl = stellarExpertTxUrl(result.hash, STELLAR_EXPERT_NETWORK);
-          return (
-            explorerUrl && (
-              <a
-                href={explorerUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="mt-3 inline-block text-sm text-accent underline"
-              >
-                View transaction on Stellar Expert
-                <span className="sr-only"> (opens in a new tab)</span>
-              </a>
-            )
-          );
-        })()}
+        {explorerUrl && (
+          <a
+            href={explorerUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-3 inline-block text-sm text-accent underline"
+          >
+            View transaction on Stellar Expert
+            <span className="sr-only"> (opens in a new tab)</span>
+          </a>
+        )}
+
+        {/* #365 – stream-detail link: waiting state while indexing is pending */}
+        <div className="mt-4">
+          {isIndexPending && (
+            <p role="status" aria-live="polite" className="flex items-center justify-center gap-2 text-sm text-muted">
+              <Spinner decorative />
+              Waiting for the indexer to record your stream…
+            </p>
+          )}
+          {!isIndexPending && streamIndexId && (
+            <a
+              href={`/streams/${streamIndexId}`}
+              className="inline-block rounded-lg border border-primary/40 px-4 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary/10"
+            >
+              View stream #{streamIndexId}
+            </a>
+          )}
+        </div>
+
         <div className="mt-6 flex flex-col gap-3">
           <button
             type="button"
@@ -304,6 +435,10 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
   return (
     <div className="grid gap-6 lg:grid-cols-[1.2fr_1fr]">
       {confirmStep ? (
+        // -----------------------------------------------------------------------
+        // Confirm panel – #367: each row has an "Edit" button to return to the
+        // relevant field without losing previously entered values.
+        // -----------------------------------------------------------------------
         <div
           ref={confirmSummaryRef}
           role="group"
@@ -313,14 +448,63 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
         >
           <h2 className="text-lg font-bold">Confirm stream details</h2>
           <dl className="space-y-2.5 text-sm">
-            <ConfirmRow label="Recipient" value={recipient} mono />
-            <ConfirmRow label="Token" value={`${token.symbol} (${token.contractId})`} mono />
-            <ConfirmRow label="Amount" value={`${amount} ${token.symbol}`} />
-            <ConfirmRow label="Start" value={startDate.toLocaleString()} />
-            <ConfirmRow label="Cliff" value={cliffDate ? cliffDate.toLocaleString() : "None"} />
-            <ConfirmRow label="End" value={endDate.toLocaleString()} />
-            <ConfirmRow label="Cancellable" value={cancellable ? "Yes" : "No"} />
-            {confirmRate && <ConfirmRow label="Rate" value={`${confirmRate.perDay} / day`} />}
+            <ConfirmRow
+              label="Recipient"
+              value={recipient}
+              mono
+              onEdit={() => handleEditField("recipient-field")}
+              editLabel="Edit recipient"
+              disabled={isBusy}
+            />
+            <ConfirmRow
+              label="Token"
+              value={`${token.symbol} (${token.contractId})`}
+              mono
+              onEdit={() => handleEditField("amount-field")}
+              editLabel="Edit token"
+              disabled={isBusy}
+            />
+            <ConfirmRow
+              label="Amount"
+              value={`${amount} ${token.symbol}`}
+              onEdit={() => handleEditField("amount-field")}
+              editLabel="Edit amount"
+              disabled={isBusy}
+            />
+            <ConfirmRow
+              label="Start"
+              value={startDate.toLocaleString()}
+              onEdit={() => handleEditField("schedule-field")}
+              editLabel="Edit start date"
+              disabled={isBusy}
+            />
+            <ConfirmRow
+              label="Cliff"
+              value={cliffDate ? cliffDate.toLocaleString() : "None"}
+              onEdit={() => handleEditField("schedule-field")}
+              editLabel="Edit cliff date"
+              disabled={isBusy}
+            />
+            <ConfirmRow
+              label="End"
+              value={endDate.toLocaleString()}
+              onEdit={() => handleEditField("schedule-field")}
+              editLabel="Edit end date"
+              disabled={isBusy}
+            />
+            <ConfirmRow
+              label="Cancellable"
+              value={cancellable ? "Yes" : "No"}
+              onEdit={() => handleEditField("cancellable-field")}
+              editLabel="Edit cancellable setting"
+              disabled={isBusy}
+            />
+            {confirmRate && (
+              <ConfirmRow
+                label="Rate"
+                value={`${confirmRate.perDay} / day`}
+              />
+            )}
           </dl>
 
           {error && (
@@ -351,6 +535,9 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
           )}
         </div>
       ) : (
+        // -----------------------------------------------------------------------
+        // Form panel
+        // -----------------------------------------------------------------------
         <div className="card space-y-6">
           {showValidationErrors && summaryErrors.length > 0 && (
             <div
@@ -376,6 +563,13 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
             </div>
           )}
 
+          {/* #366 – notify the user that the account changed and they need to re-review */}
+          {error && !confirmStep && (
+            <p role="alert" className="text-sm text-danger">
+              {error}
+            </p>
+          )}
+
           {!contractsConfigured && (
             <div className="rounded-xl border border-warning/30 bg-warning/5 px-4 py-3 text-sm text-warning">
               The Stream contract isn&apos;t configured for this environment yet (
@@ -385,7 +579,12 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
           )}
 
           <div id="recipient-field">
-            <RecipientInput value={recipient} onChange={setRecipient} senderAddress={wallet.publicKey} />
+            <RecipientInput
+              value={recipient}
+              onChange={setRecipient}
+              senderAddress={wallet.publicKey}
+              inputRef={recipientFocusRef}
+            />
           </div>
           <div id="amount-field">
             <AmountInput
@@ -394,6 +593,7 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
               token={token}
               onTokenChange={setToken}
               onLookupChange={setIsLookingUpToken}
+              inputRef={amountFocusRef}
             />
           </div>
           <div id="schedule-field">
@@ -404,12 +604,14 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
               onCliffDateChange={setCliffDate}
               endDate={endDate}
               onEndDateChange={setEndDate}
+              inputRef={scheduleFocusRef}
             />
           </div>
 
-          <div className="space-y-2">
+          <div id="cancellable-field" className="space-y-2">
             <label className="flex items-center gap-2 text-sm">
               <input
+                ref={cancellableFocusRef}
                 type="checkbox"
                 checked={cancellable}
                 onChange={(e) => setCancellable(e.target.checked)}
@@ -424,23 +626,35 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
             )}
           </div>
 
-          {error && (
-            <p role="alert" className="text-sm text-danger">
-              {error}
-            </p>
-          )}
+          {timedOutHash && <TransactionTimeoutNotice hash={timedOutHash} />}
 
-        {error && (
-          <p role="alert" className="text-sm text-danger">
-            {error}
-          </p>
-        )}
-        {timedOutHash && <TransactionTimeoutNotice hash={timedOutHash} />}
-
-        {!wallet.isConnected ? (
-          <div id="wallet-section">
-            <button type="button" onClick={wallet.connect} disabled={wallet.isConnecting} className="btn-primary w-full">
-              {wallet.isConnecting ? (
+          {!wallet.isConnected ? (
+            <div id="wallet-section">
+              <button
+                type="button"
+                onClick={wallet.connect}
+                disabled={wallet.isConnecting}
+                className="btn-primary w-full"
+              >
+                {wallet.isConnecting ? (
+                  <>
+                    <Spinner decorative />
+                    <span>Connecting…</span>
+                  </>
+                ) : (
+                  "Connect wallet"
+                )}
+              </button>
+            </div>
+          ) : (
+            <button
+              ref={submitButtonRef}
+              type="button"
+              onClick={handleSubmitClick}
+              disabled={isBusy}
+              className="btn-primary w-full"
+            >
+              {isBusy ? (
                 <>
                   <Spinner decorative />
                   <span>Creating stream</span>
@@ -465,11 +679,38 @@ function CreateStreamFields({ onReset }: { onReset: () => void }) {
   );
 }
 
-function ConfirmRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+function ConfirmRow({
+  label,
+  value,
+  mono,
+  onEdit,
+  editLabel,
+  disabled,
+}: {
+  label: string;
+  value: string;
+  mono?: boolean;
+  onEdit?: () => void;
+  editLabel?: string;
+  disabled?: boolean;
+}) {
   return (
     <div className="flex items-start justify-between gap-4">
       <dt className="text-muted">{label}</dt>
-      <dd className={mono ? "break-all text-right font-mono text-xs" : "text-right font-medium"}>{value}</dd>
+      <dd className="flex items-start gap-2 text-right">
+        <span className={mono ? "break-all font-mono text-xs" : "font-medium"}>{value}</span>
+        {onEdit && (
+          <button
+            type="button"
+            onClick={onEdit}
+            disabled={disabled}
+            aria-label={editLabel ?? `Edit ${label}`}
+            className="shrink-0 rounded border border-border px-2 py-0.5 text-xs text-muted transition-colors hover:border-primary/50 hover:text-primary disabled:pointer-events-none disabled:opacity-40"
+          >
+            Edit
+          </button>
+        )}
+      </dd>
     </div>
   );
 }

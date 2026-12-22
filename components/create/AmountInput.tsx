@@ -13,6 +13,12 @@ export interface AmountInputProps {
   onTokenChange: (token: TokenInfo) => void;
   /** Reports whether a token lookup is in flight, so the form can hold off submitting until decimals are known. */
   onLookupChange?: (isLooking: boolean) => void;
+  /**
+   * Optional ref forwarded to the amount text input so parent components can
+   * programmatically focus this field (e.g. from an "Edit" button in the
+   * confirm panel — see #367).
+   */
+  inputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
 type Detection = "idle" | "checking" | "detected" | "manual" | "failed";
@@ -20,7 +26,7 @@ type Detection = "idle" | "checking" | "detected" | "manual" | "failed";
 const XLM_TOKEN: TokenInfo = { contractId: nativeTokenContractId(), symbol: "XLM", decimals: 7 };
 
 /** Total amount field plus a token selector (native XLM or a custom Stellar Asset Contract). */
-export function AmountInput({ amount, onAmountChange, token, onTokenChange, onLookupChange }: AmountInputProps) {
+export function AmountInput({ amount, onAmountChange, token, onTokenChange, onLookupChange, inputRef }: AmountInputProps) {
   const isCustomToken = token.contractId !== XLM_TOKEN.contractId;
   const [detection, setDetection] = useState<Detection>("idle");
   // Raw text for the decimals field so it can be cleared while typing; the
@@ -90,6 +96,7 @@ export function AmountInput({ amount, onAmountChange, token, onTokenChange, onLo
         <div className="flex gap-2">
           <input
             id="amount"
+            ref={inputRef}
             type="text"
             inputMode="decimal"
             value={amount}
