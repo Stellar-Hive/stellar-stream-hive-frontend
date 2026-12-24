@@ -52,6 +52,8 @@ export default function ReceivingPage() {
     apiConfigured,
     lastUpdatedAt,
     refetch,
+    refreshError,
+    isPaused,
     filter,
     setFilter,
     query,
@@ -223,6 +225,9 @@ export default function ReceivingPage() {
           <p className="mt-1 text-muted">Streams where your connected wallet is the recipient.</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          {isPaused ? <p role="status">Offline. Refresh paused.</p> : refreshError ? (
+            <p role="alert">Refresh failed. Showing the last successful results. <button onClick={refetch}>Retry</button></p>
+          ) : null}
           <RefreshButton onRefresh={refetch} isLoading={isLoading} lastUpdatedAt={lastUpdatedAt} />
           {withdrawableStreams.length > 0 && (
             <>

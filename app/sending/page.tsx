@@ -32,6 +32,8 @@ export default function SendingPage() {
     apiConfigured,
     lastUpdatedAt,
     refetch,
+    refreshError,
+    isPaused,
     filter,
     setFilter,
     query,
@@ -91,6 +93,9 @@ export default function SendingPage() {
               Create a stream
             </Link>
           )}
+          {isPaused ? <p role="status">Offline. Refresh paused.</p> : refreshError ? (
+            <p role="alert">Refresh failed. Showing the last successful results. <button onClick={refetch}>Retry</button></p>
+          ) : null}
           <RefreshButton onRefresh={refetch} isLoading={isLoading} lastUpdatedAt={lastUpdatedAt} />
           {isLoading ? (
             <div className="card px-5 py-3 text-right" aria-busy="true">
