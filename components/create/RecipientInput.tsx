@@ -11,10 +11,16 @@ export interface RecipientInputProps {
   onChange: (value: string) => void;
   /** The connected wallet's address, used to reject streaming to yourself. */
   senderAddress?: string | null;
+  /**
+   * Optional ref forwarded to the underlying text input so parent components
+   * can programmatically focus this field (e.g. from an "Edit" button in the
+   * confirm panel — see #367).
+   */
+  inputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
 /** Recipient address field with inline Stellar G-address validation (56 chars, base32, starts with 'G'). */
-export function RecipientInput({ value, onChange, senderAddress = null }: RecipientInputProps) {
+export function RecipientInput({ value, onChange, senderAddress = null, inputRef }: RecipientInputProps) {
   const touched = value.length > 0;
   const isValidAddress = isValidRecipientAddress(value);
   const selfCheck = checkRecipientNotSender(value, senderAddress);
@@ -52,6 +58,7 @@ export function RecipientInput({ value, onChange, senderAddress = null }: Recipi
       </label>
       <input
         id="recipient"
+        ref={inputRef}
         type="text"
         value={value}
         onChange={(e) => onChange(e.target.value.trim())}
