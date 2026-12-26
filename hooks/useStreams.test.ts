@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -5,8 +6,8 @@ import { useStreams } from "./useStreams";
 
 const fetchStreamsMock = vi.fn();
 
-vi.mock("../lib/streams", () => ({
-  fetchStreams: (...args: unknown[]) => fetchStreamsMock(...args),
+vi.mock("@/lib/api", () => ({
+  isApiConfigured: () => true, fetchStreamsBySender: (...args: unknown[]) => fetchStreamsMock(...args),
 }));
 
 type Deferred<T> = {
@@ -40,7 +41,7 @@ describe("useStreams", () => {
 
     fetchStreamsMock.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
 
-    const { result, rerender } = renderHook(({ address }: { address: string }) => useStreams(address), {
+    const { result, rerender } = renderHook(({ address }: { address: string }) => useStreams(address, "sender"), {
       initialProps: { address: "GADDRESS_ONE" },
     });
 

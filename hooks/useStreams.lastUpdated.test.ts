@@ -54,7 +54,7 @@ describe("useStreams lastUpdatedAt", () => {
       await result.current.refetch();
     });
 
-    expect(result.current.error).toBe("indexer down");
+    expect(result.current.refreshError).toBe("indexer down");
     expect(result.current.lastUpdatedAt).toBe(T0);
   });
 
@@ -71,4 +71,40 @@ describe("useStreams lastUpdatedAt", () => {
 
     expect(result.current.lastUpdatedAt).toBeNull();
   });
+});
+
+it("shares a failed refresh and retries without clearing the previous list", async () => {
+  fetchBySender.mockReset().mockResolvedValueOnce([{ id: "old" }])
+    .mockRejectedValueOnce(new Error("temporary")).mockResolvedValueOnce([{ id: "new" }]);
+  const { result, unmount } = renderHook(() => useStreams("wallet", "sender"));
+  await waitFor(() => expect(result.current.streams).toEqual([{ id: "old" }]));
+  await act(async () => {
+    await Promise.all([result.current.refetch(), result.current.refetch()]);
+  });
+  expect(result.current.refreshError).toBe("temporary");
+  expect(result.current.streams).toEqual([{ id: "old" }]);
+  await act(() => result.current.refetch());
+  expect(result.current.streams).toEqual([{ id: "new" }]);
+  unmount();
+});
+
+it("resumes once online and reloads the same wallet after disconnect", async () => {
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  fetchBySender.mockReset().mockResolvedValue([]);
+  const { result, rerender, unmount } = renderHook((addr: string | null) => useStreams(addr, "sender"),
+    { initialProps: "wallet" as string | null });
+  try {
+    expect(result.current.isPaused).toBe(true);
+    expect(fetchBySender).not.toHaveBeenCalled();
+    online.mockReturnValue(true);
+    act(() => { window.dispatchEvent(new Event("online")); });
+    await waitFor(() => expect(fetchBySender).toHaveBeenCalledTimes(1));
+    rerender(null);
+    expect(result.current.lastUpdatedAt).toBeNull();
+    rerender("wallet");
+    await waitFor(() => expect(fetchBySender).toHaveBeenCalledTimes(2));
+  } finally {
+    online.mockRestore();
+    unmount();
+  }
 });

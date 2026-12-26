@@ -54,6 +54,36 @@ describe("RecipientInput", () => {
     expect(onChange).toHaveBeenCalledWith(VALID);
   });
 
+  it("strips surrounding whitespace from a pasted address and keeps its characters", () => {
+    const onChange = vi.fn();
+    const [input] = findAll(render("", null, onChange), (el) => el.type === "input");
+    const preventDefault = vi.fn();
+
+    (input.props.onPaste as (e: unknown) => void)({
+      clipboardData: { getData: () => `\n  ${VALID}\r\n` },
+      preventDefault,
+      currentTarget: { value: "", selectionStart: 0, selectionEnd: 0 },
+    });
+
+    expect(preventDefault).toHaveBeenCalled();
+    expect(onChange).toHaveBeenCalledWith(VALID);
+  });
+
+  it("leaves a clean paste to the browser", () => {
+    const onChange = vi.fn();
+    const [input] = findAll(render("", null, onChange), (el) => el.type === "input");
+    const preventDefault = vi.fn();
+
+    (input.props.onPaste as (e: unknown) => void)({
+      clipboardData: { getData: () => VALID },
+      preventDefault,
+      currentTarget: { value: "", selectionStart: 0, selectionEnd: 0 },
+    });
+
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("marks an invalid field with the danger border", () => {
     const [input] = findAll(render("GABC"), (el) => el.type === "input");
     expect(String(input.props.className)).toContain("border-danger");

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { memo } from "react";
 import { format, formatDistanceToNow } from "date-fns";
 import type { Stream } from "@/types";
 import { formatTokenAmount, shortenAddress } from "@/lib/format";
@@ -15,10 +16,12 @@ export interface StreamCardProps {
   /** Which side of the stream the current viewer is on, to decide what to emphasize. */
   role: "sender" | "recipient";
   actions?: React.ReactNode;
+  /** True when this is the live stream (across the current list) that will end soonest. */
+  isNextToEnd?: boolean;
 }
 
 /** A compact summary card for a stream, used on the Sending and Receiving pages. */
-export function StreamCard({ stream, role, actions }: StreamCardProps) {
+export function StreamCard({ stream, role, actions, isNextToEnd = false }: StreamCardProps) {
   const counterpartLabel = role === "sender" ? "Recipient" : "Sender";
   const counterpartAddress = role === "sender" ? stream.recipient : stream.sender;
   const isLive = stream.status === "active" || stream.status === "cliff";
@@ -55,6 +58,12 @@ export function StreamCard({ stream, role, actions }: StreamCardProps) {
         </div>
         <StreamStatusBadge status={stream.status} />
       </div>
+
+      {isNextToEnd ? (
+        <span className="w-fit rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">
+          Next to end
+        </span>
+      ) : null}
 
       {hasValidEndDate && endLabel ? (
         <p className="text-xs text-muted" title={format(endDate, "PPpp")}>
@@ -127,3 +136,12 @@ export function StreamCard({ stream, role, actions }: StreamCardProps) {
     </Card>
   );
 }
+
+/**
+ * Exported as a memoized component so that the per-second LiveBalance tick
+ * only triggers a re-render on the card whose withdrawable amount changed,
+ * not every sibling in the list. The `stream` prop is compared by reference
+ * (identity) which is correct: the parent only produces a new object when
+ * the indexer returns fresh data.
+ */
+export const StreamCard = memo(StreamCardInner);

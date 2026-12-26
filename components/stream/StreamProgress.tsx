@@ -1,6 +1,5 @@
 "use client";
 
-import { useLedgerSnapshot } from "@/hooks/useLedgerSnapshot";
 import { useLiveBalance } from "@/hooks/useLiveBalance";
 import { formatTokenAmount } from "@/lib/format";
 import type { LedgerSnapshot } from "@/lib/stellar";
@@ -32,21 +31,17 @@ export function StreamProgress({
   const total = BigInt(totalAmount);
   const withdrawn = BigInt(withdrawnAmount);
 
-  // Share a single ledger snapshot across the stream detail page instead of
-  // letting each component poll `getLatestLedger` on its own.
-  const { snapshot, isLoading: snapshotLoading, error: snapshotError } = useLedgerSnapshot({ simulatedReference, enabled });
-
   const state = useLiveBalance({
     totalAmount: total,
     withdrawnAmount: withdrawn,
     startLedger,
     endLedger,
     cliffLedger,
-    simulatedReference: snapshot ?? undefined,
+    simulatedReference,
     enabled,
   });
 
-  if (!snapshot) {
+  if (state.isLoading || (state.error && state.lastSyncedAt === null)) {
     return (
       <div>
         <div className="mb-2 flex items-center justify-between text-sm">
@@ -59,11 +54,11 @@ export function StreamProgress({
           aria-valuemax={100}
           aria-valuenow={0}
           aria-label="Stream progress"
-          aria-busy={snapshotLoading}
+          aria-busy={state.isLoading}
           className="h-2 w-full overflow-hidden rounded-full bg-border"
         />
         <div className="mt-4 text-sm text-muted">
-          {snapshotError ? "Unable to load ledger data." : "Loading stream progress…"}
+          {state.error ? "Unable to load ledger data." : "Loading stream progress…"}
         </div>
       </div>
     );
