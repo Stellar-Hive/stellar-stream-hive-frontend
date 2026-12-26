@@ -35,11 +35,17 @@ function toError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value));
 }
 
+// ---------------------------------------------------------------------------
+// Module-level singleton: one in-flight fetch shared across all hook instances
+// ---------------------------------------------------------------------------
+
+type Subscriber = (snapshot: LedgerSnapshot | null, error: Error | null) => void;
+
 /**
- * Shared ledger snapshot hook. Fetches the latest ledger once on mount and
- * re-syncs every {@link RESYNC_MS} while enabled. Multiple components using
- * this hook within the same page share the same polling cadence, avoiding
- * duplicate RPC calls.
+ * Module-level singleton state. All `useLedgerSnapshot` instances that need
+ * real network data share one in-flight promise and one polling interval,
+ * coalescing simultaneous reads so a page with N StreamCards costs exactly
+ * one Soroban RPC call every RESYNC_MS rather than N.
  */
 export function useLedgerSnapshot(options: UseLedgerSnapshotOptions = {}): LedgerSnapshotState {
   const { simulatedReference, enabled = true } = options;
@@ -62,13 +68,17 @@ export function useLedgerSnapshot(options: UseLedgerSnapshotOptions = {}): Ledge
       setLastSyncedAt(Date.now());
     } catch (err) {
       if (!mountedRef.current) return;
-      setError(toError(err));
-    } finally {
-      if (mountedRef.current) {
-        setIsLoading(false);
+      if (newSnapshot) {
+        setSnapshot(newSnapshot);
+        setLastSyncedAt(newSnapshot.timestampMs);
+        setError(null);
+      } else if (fetchError) {
+        setError(fetchError);
       }
-    }
-  }, []);
+      setIsLoading(false);
+    },
+    []
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -78,32 +88,48 @@ export function useLedgerSnapshot(options: UseLedgerSnapshotOptions = {}): Ledge
       setSnapshot(simulatedReference ?? null);
       setIsLoading(false);
       setError(null);
-      setLastSyncedAt(Date.now());
+      setLastSyncedAt(simulatedReference?.timestampMs ?? Date.now());
       return () => {
         mountedRef.current = false;
       };
     }
 
-    // Always perform one initial fetch, even when disabled, so completed or
-    // cancelled streams get a real reference instead of a fabricated zero.
-    setIsLoading(true);
-    void fetchSnapshot();
+    // Subscribe to broadcast updates.
+    shared.subscribers.add(handleUpdate);
 
-    if (!enabled) {
-      return () => {
-        mountedRef.current = false;
-      };
+    // Deliver the already-resolved snapshot immediately so late-mounting
+    // components (e.g. a stream that renders after the first fetch completes)
+    // don't flash a spurious loading state.
+    if (shared.lastSnapshot) {
+      setSnapshot(shared.lastSnapshot);
+      setLastSyncedAt(shared.lastSnapshot.timestampMs);
+      setError(null);
+      setIsLoading(false);
+    } else if (!shared.initialLoading) {
+      // Initial fetch completed but produced an error; surface it.
+      setError(shared.lastError);
+      setIsLoading(false);
     }
 
-    const interval = setInterval(() => {
-      void fetchSnapshot();
-    }, RESYNC_MS);
+    // Always perform at least one fetch (even when disabled) so completed or
+    // cancelled streams get a real reference rather than a fabricated zero.
+    // The polling loop also emits to this subscriber, so a one-shot fetch for
+    // the disabled case is handled by joining the shared singleton fetch.
+    if (enabled) {
+      startPolling();
+    } else {
+      // Disabled: trigger a one-shot fetch only when no data is available yet.
+      if (!shared.lastSnapshot && !shared.inFlight) {
+        void runFetch();
+      }
+    }
 
     return () => {
       mountedRef.current = false;
-      clearInterval(interval);
+      shared.subscribers.delete(handleUpdate);
+      if (enabled) stopPolling();
     };
-  }, [hasSimulated, simulatedReference, enabled, fetchSnapshot]);
+  }, [hasSimulated, simulatedReference, enabled, handleUpdate]);
 
   return { snapshot, isLoading, error, lastSyncedAt };
 }
