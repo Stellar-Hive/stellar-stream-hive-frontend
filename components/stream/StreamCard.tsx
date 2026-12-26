@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { memo } from "react";
 import { format, formatDistanceToNow } from "date-fns";
 import type { Stream } from "@/types";
 import { formatTokenAmount, shortenAddress } from "@/lib/format";
@@ -135,3 +136,12 @@ export function StreamCard({ stream, role, actions, isNextToEnd = false }: Strea
     </Card>
   );
 }
+
+/**
+ * Exported as a memoized component so that the per-second LiveBalance tick
+ * only triggers a re-render on the card whose withdrawable amount changed,
+ * not every sibling in the list. The `stream` prop is compared by reference
+ * (identity) which is correct: the parent only produces a new object when
+ * the indexer returns fresh data.
+ */
+export const StreamCard = memo(StreamCardInner);

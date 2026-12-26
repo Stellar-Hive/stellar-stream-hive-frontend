@@ -219,7 +219,7 @@ export default function SendingPage() {
         <ul className="grid list-none gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
           {visibleStreams.map((stream) => (
             <li key={stream.id}>
-              <StreamCard
+              <StreamCardWithCancel
                 stream={stream}
                 role="sender"
                 isNextToEnd={stream.id === highlightedStreamId}
