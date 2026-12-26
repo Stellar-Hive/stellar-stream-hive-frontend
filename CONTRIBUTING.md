@@ -48,6 +48,10 @@ To commit without the hook (for example, while rebasing), set `HUSKY=0` for that
 You'll need the [Freighter](https://www.freighter.app/) browser extension to exercise
 wallet-connected flows locally, set to **Testnet**.
 
+The CSP is currently report-only. When changing CSP-sensitive code or wallet integration,
+open the app with Freighter installed, connect the wallet, and inspect browser console CSP
+violations. Do not enforce the policy until the report shows no unexpected violations.
+
 Contract-calling features (create/withdraw/cancel a stream) require
 `NEXT_PUBLIC_STREAM_CONTRACT_ID` (and friends) to point at a real deployed contract. If you're
 only working on UI/UX that doesn't touch live contract state, you can leave these unset — the
@@ -104,6 +108,12 @@ The app shows real streams only when it can reach an indexer API. To try the ful
 
 ## Development guidelines
 
+- **Keep the changelog current:** add a concise entry under `CHANGELOG.md`
+  `[Unreleased]` for any user-visible feature, behavior change, accessibility fix,
+  security improvement, or migration note. Add an entry in the same change or pull
+  request that introduces the behavior; do not wait for a release. Use `Added`,
+  `Changed`, `Deprecated`, `Removed`, `Fixed`, or `Security` as appropriate.
+  Dependency-only maintenance and test-only changes usually do not need an entry.
 - **TypeScript strictness**: the project builds with `strict: true`. Please don't introduce
   `any` where a real type is available.
 - **Token amounts are BigInt, always.** Never represent a stroop/base-unit amount as a JS
@@ -194,3 +204,9 @@ the change was made in the body when that is not obvious from the diff.
 Please include: what you expected, what happened instead, your browser/Freighter version, and
 which network (testnet/futurenet) you were connected to. Screenshots or a short recording help a
 lot for anything involving `LiveBalance` or the create-stream flow.
+
+## Declared dependencies
+
+CI (the `Declared dependencies` job) runs `npm ci` from a clean checkout and then `depcheck`, and fails if any file imports a package that is not listed in `package.json`. Unused dependencies only produce a warning. If you add an import, add the package with `npm install <name>` (or `npm install -D <name>` for tooling and tests) and commit both `package.json` and `package-lock.json`.
+
+To allow a deliberate exception (for example a package that is provided by the platform), add its name to the `ignores` list in `.depcheckrc.json` and explain why in the PR.

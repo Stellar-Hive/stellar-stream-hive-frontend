@@ -2,7 +2,7 @@
 
 export type Theme = "light" | "dark";
 
-const THEME_KEY = "theme-preference";
+export const THEME_KEY = "theme-preference";
 
 /** Get the current theme, checking localStorage, then OS preference, then defaulting to dark. */
 export function getCurrentTheme(): Theme {
@@ -29,6 +29,22 @@ export function setTheme(theme: Theme): void {
   } catch {
     // localStorage unavailable
   }
+}
+
+/**
+ * Calls `onChange` when another tab of this origin changes the saved theme (a `storage` event
+ * only fires in the other tabs), after applying it to this document. Returns an unsubscribe.
+ */
+export function subscribeToThemeChanges(onChange: (theme: Theme) => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  const handler = (event: StorageEvent) => {
+    if (event.key !== THEME_KEY) return;
+    if (event.newValue !== "light" && event.newValue !== "dark") return;
+    document.documentElement.setAttribute("data-theme", event.newValue);
+    onChange(event.newValue);
+  };
+  window.addEventListener("storage", handler);
+  return () => window.removeEventListener("storage", handler);
 }
 
 /** Initialize theme on page load, avoiding flash of wrong theme. */

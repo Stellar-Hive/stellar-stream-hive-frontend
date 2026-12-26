@@ -13,19 +13,26 @@ export interface AmountInputProps {
   onTokenChange: (token: TokenInfo) => void;
   /** Reports whether a token lookup is in flight, so the form can hold off submitting until decimals are known. */
   onLookupChange?: (isLooking: boolean) => void;
+  /**
+   * Optional ref forwarded to the amount text input so parent components can
+   * programmatically focus this field (e.g. from an "Edit" button in the
+   * confirm panel — see #367).
+   */
+  inputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
-type Detection = "idle" | "checking" | "detected" | "manual";
+type Detection = "idle" | "checking" | "detected" | "manual" | "failed";
 
 const XLM_TOKEN: TokenInfo = { contractId: nativeTokenContractId(), symbol: "XLM", decimals: 7 };
 
 /** Total amount field plus a token selector (native XLM or a custom Stellar Asset Contract). */
-export function AmountInput({ amount, onAmountChange, token, onTokenChange, onLookupChange }: AmountInputProps) {
+export function AmountInput({ amount, onAmountChange, token, onTokenChange, onLookupChange, inputRef }: AmountInputProps) {
   const isCustomToken = token.contractId !== XLM_TOKEN.contractId;
   const [detection, setDetection] = useState<Detection>("idle");
   // Raw text for the decimals field so it can be cleared while typing; the
   // stored token.decimals is always an integer.
   const [decimalsText, setDecimalsText] = useState(String(token.decimals));
+  const [copied, setCopied] = useState(false);
 
   // Keep the text in sync when decimals change from outside (e.g. detection).
   useEffect(() => {
@@ -37,6 +44,10 @@ export function AmountInput({ amount, onAmountChange, token, onTokenChange, onLo
   onTokenChangeRef.current = onTokenChange;
   const onLookupChangeRef = useRef(onLookupChange);
   onLookupChangeRef.current = onLookupChange;
+  // The address the form currently holds. A lookup that resolves for any other address is
+  // stale (two lookups can finish out of order) and must not touch the form.
+  const currentContractRef = useRef(token.contractId);
+  currentContractRef.current = token.contractId;
 
   // Read symbol/decimals from the token contract. Typing decimals by hand is
   // error-prone, and a wrong value silently mis-scales the deposit by 10^n.
@@ -50,10 +61,10 @@ export function AmountInput({ amount, onAmountChange, token, onTokenChange, onLo
     let cancelled = false;
     setDetection("checking");
     onLookupChangeRef.current?.(true);
-    lookupTokenInfo(token.contractId).then(({ token: info, detected }) => {
-      if (cancelled) return;
+    lookupTokenInfo(token.contractId).then(({ token: info, detected, failed }) => {
+      if (cancelled || info.contractId !== currentContractRef.current) return;
       if (detected) onTokenChangeRef.current(info);
-      setDetection(detected ? "detected" : "manual");
+      setDetection(detected ? "detected" : failed ? "failed" : "manual");
       onLookupChangeRef.current?.(false);
     });
     return () => {
@@ -63,7 +74,14 @@ export function AmountInput({ amount, onAmountChange, token, onTokenChange, onLo
 
   const detected = detection === "detected";
   const amountCheck = amount.trim() === "" ? null : checkAmount(amount, token.decimals);
-  const amountError = amountCheck && !amountCheck.ok ? amountCheck.reason : null;
+  // After switching to a token with fewer decimals the amount stays in the field; say exactly
+  // which precision to correct instead of only reporting it invalid.
+  const fractionDigits = amount.includes(".") ? amount.split(".")[1]!.length : 0;
+  const precisionHint =
+    amountCheck && !amountCheck.ok && fractionDigits > token.decimals
+      ? `${token.symbol || "This token"} allows ${token.decimals} decimal place${token.decimals === 1 ? "" : "s"}; your amount has ${fractionDigits}. Remove ${fractionDigits - token.decimals} digit${fractionDigits - token.decimals === 1 ? "" : "s"} after the decimal point.`
+      : null;
+  const amountError = precisionHint ?? (amountCheck && !amountCheck.ok ? amountCheck.reason : null);
   const amountIsValid = amountError === null;
 
   const contractIdInvalid = token.contractId !== "" && !isValidStellarAddress(token.contractId, "contract");
@@ -78,6 +96,7 @@ export function AmountInput({ amount, onAmountChange, token, onTokenChange, onLo
         <div className="flex gap-2">
           <input
             id="amount"
+            ref={inputRef}
             type="text"
             inputMode="decimal"
             value={amount}
@@ -120,7 +139,12 @@ export function AmountInput({ amount, onAmountChange, token, onTokenChange, onLo
               id="token-contract"
               type="text"
               value={token.contractId}
-              onChange={(e) => onTokenChange({ ...token, contractId: e.target.value.trim() })}
+              onChange={(e) => {
+                // Drop the previous token's detection result at once so its "Detected ..."
+                // line and read-only fields are not shown for the new address.
+                setDetection("idle");
+                onTokenChange({ ...token, contractId: e.target.value.trim() });
+              }}
               placeholder="C..."
               spellCheck={false}
               aria-invalid={contractIdInvalid}
@@ -132,8 +156,28 @@ export function AmountInput({ amount, onAmountChange, token, onTokenChange, onLo
                 {contractIdError}
               </p>
             )}
+            {isValidStellarAddress(token.contractId, "contract") && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted">
+                <span className="font-medium text-white">{token.symbol || "Token"}</span>
+                <code className="break-all font-mono">{token.contractId}</code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard
+                      ?.writeText(token.contractId)
+                      .then(() => setCopied(true))
+                      .catch(() => setCopied(false));
+                  }}
+                  className="rounded border border-border px-2 py-0.5"
+                >
+                  {copied ? "Copied" : "Copy address"}
+                </button>
+              </div>
+            )}
             {detection === "checking" && (
-              <p className="mt-1.5 text-xs text-muted">Reading token details from the contract…</p>
+              <p className="mt-1.5 text-xs text-muted" aria-live="polite">
+                Reading token details from the contract… (details of the previous token are cleared)
+              </p>
             )}
             {detected && (
               <p className="mt-1.5 text-xs text-primary">
@@ -142,8 +186,14 @@ export function AmountInput({ amount, onAmountChange, token, onTokenChange, onLo
             )}
             {detection === "manual" && (
               <p className="mt-1.5 text-xs text-warning">
-                Couldn&apos;t read this token&apos;s details. Enter the symbol and decimals yourself and double-check
+                This contract answered, but without a usable symbol or decimals. Enter them yourself and double-check
                 the decimals — a wrong value changes how much is deposited.
+              </p>
+            )}
+            {detection === "failed" && (
+              <p className="mt-1.5 text-xs text-warning" role="status">
+                Couldn&apos;t reach the network to read this token, so its details are unknown. This can be retried:
+                check your connection and re-enter the contract ID, or enter the symbol and decimals yourself.
               </p>
             )}
           </div>

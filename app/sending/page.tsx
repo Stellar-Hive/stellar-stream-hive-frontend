@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { memo, useMemo, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
 import { useWallet } from "@/hooks/useWallet";
-import { useStreams } from "@/hooks/useStreams";
 import { StreamCard } from "@/components/stream/StreamCard";
 import { StreamFilterBar } from "@/components/stream/StreamFilterBar";
 import { RefreshButton } from "@/components/stream/RefreshButton";
@@ -13,73 +13,46 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { ErrorState } from "@/components/ui/ErrorState";
 import { Spinner } from "@/components/ui/Spinner";
 import {
-  countByFilter,
-  filterStreams,
-  searchStreams,
-  sortStreams,
-  type StreamFilter,
-  type StreamSort,
+  nextEndingStreamId,
+  streamListParamsToSearchParams,
 } from "@/lib/streamList";
+import { useStreamListPage } from "@/hooks/useStreamListPage";
 import { ConnectButton } from "@/components/wallet/ConnectButton";
 import { formatTokenAmount } from "@/lib/format";
-import { groupOutgoingByToken } from "@/lib/outgoingTotals";
-import type { Stream } from "@/types";
-
-interface StreamCardWithCancelProps {
-  stream: Stream;
-  connectedAddress: string | null;
-  onCancelled: () => Promise<void>;
-}
-
-/**
- * Wraps StreamCard with a stable CancelButton action. Extracting this into its
- * own memo'd component means the `actions` prop passed to StreamCard keeps a
- * stable reference across parent re-renders, so React.memo on StreamCard can
- * do its job and skip re-renders that aren't caused by data changes.
- */
-const StreamCardWithCancel = memo(function StreamCardWithCancel({
-  stream,
-  connectedAddress,
-  onCancelled,
-}: StreamCardWithCancelProps) {
-  return (
-    <StreamCard
-      stream={stream}
-      role="sender"
-      actions={
-        <CancelButton
-          streamId={stream.id}
-          senderAddress={stream.sender}
-          connectedAddress={connectedAddress}
-          cancellable={
-            stream.cancellable &&
-            (stream.status === "active" ||
-              stream.status === "cliff" ||
-              // The contract allows cancelling any stream that is not
-              // Cancelled or Completed, including Pending/scheduled ones.
-              // A scheduled stream that hasn't started refunds the sender in full.
-              stream.status === "scheduled")
-          }
-          tokenSymbol={stream.token.symbol}
-          tokenDecimals={stream.token.decimals}
-          onCancelled={onCancelled}
-        />
-      }
-    />
-  );
-});
+import { groupOutgoingByToken, groupScheduledByToken } from "@/lib/outgoingTotals";
 
 export default function SendingPage() {
   const wallet = useWallet();
-  const { streams, isLoading, error, apiConfigured, lastUpdatedAt, refetch } = useStreams(wallet.publicKey, "sender");
-  const [filter, setFilter] = useState<StreamFilter>("all");
-  const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<StreamSort>("default");
-  const counts = useMemo(() => countByFilter(streams), [streams]);
-  const visibleStreams = useMemo(
-    () => sortStreams(searchStreams(filterStreams(streams, filter), query), sort),
-    [streams, filter, query, sort]
-  );
+  const pathname = usePathname();
+  const router = useRouter();
+  const {
+    streams,
+    isLoading,
+    error,
+    apiConfigured,
+    lastUpdatedAt,
+    refetch,
+    refreshError,
+    isPaused,
+    filter,
+    setFilter,
+    query,
+    setQuery,
+    sort,
+    setSort,
+    counts,
+    visibleStreams,
+  } = useStreamListPage(wallet.publicKey, "sender");
+
+  useEffect(() => {
+    const search = streamListParamsToSearchParams({ filter, query, sort }).toString();
+    router.replace(search ? `${pathname}?${search}` : pathname, { scroll: false });
+  }, [filter, query, sort, pathname, router]);
+
+  function clearFilters() {
+    setFilter("all");
+    setQuery("");
+  }
 
   if (!wallet.isConnected) {
     return (
@@ -93,11 +66,19 @@ export default function SendingPage() {
     );
   }
 
-  const activeStreams = streams.filter(
+  const isFiltered = filter !== "all" || query.trim() !== "";
+  const totalsSource = isFiltered ? visibleStreams : streams;
+  const activeStreams = totalsSource.filter(
     (s) => s.status === "active" || s.status === "cliff" || s.status === "scheduled"
   );
   const outgoingByToken = groupOutgoingByToken(activeStreams);
   const hasSingleToken = outgoingByToken.length === 1;
+  const totalsScopeLabel = isFiltered ? "Filtered total (current view)" : "Total outgoing commitment (full wallet)";
+
+  const scheduledByToken = groupScheduledByToken(streams);
+  const hasSingleScheduledToken = scheduledByToken.length === 1;
+
+  const highlightedStreamId = nextEndingStreamId(streams);
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
@@ -107,39 +88,47 @@ export default function SendingPage() {
           <p className="mt-1 text-muted">Streams where your connected wallet is the sender.</p>
         </div>
         <div className="flex flex-wrap items-end gap-3">
+          {!isLoading && !error && streams.length > 0 && (
+            <Link href="/streams/new" className="btn-primary">
+              Create a stream
+            </Link>
+          )}
+          {isPaused ? <p role="status">Offline. Refresh paused.</p> : refreshError ? (
+            <p role="alert">Refresh failed. Showing the last successful results. <button onClick={refetch}>Retry</button></p>
+          ) : null}
           <RefreshButton onRefresh={refetch} isLoading={isLoading} lastUpdatedAt={lastUpdatedAt} />
           {isLoading ? (
             <div className="card px-5 py-3 text-right" aria-busy="true">
-              <p className="text-xs text-muted">Total outgoing commitment</p>
+              <p className="text-xs text-muted">{totalsScopeLabel}</p>
               <div className="mt-1 flex justify-end">
                 <Spinner />
               </div>
             </div>
           ) : error ? (
             <div className="card px-5 py-3 text-right">
-              <p className="text-xs text-muted">Total outgoing commitment</p>
+              <p className="text-xs text-muted">{totalsScopeLabel}</p>
               <p className="text-sm text-muted">Unavailable</p>
             </div>
           ) : outgoingByToken.length === 0 ? (
             <div className="card px-5 py-3 text-right">
-              <p className="text-xs text-muted">Total outgoing commitment</p>
+              <p className="text-xs text-muted">{totalsScopeLabel}</p>
               <p className="text-sm text-muted">No live streams</p>
             </div>
           ) : hasSingleToken ? (
             <div className="card px-5 py-3 text-right">
-              <p className="text-xs text-muted">Total outgoing commitment</p>
+              <p className="text-xs text-muted">{totalsScopeLabel}</p>
               <p className="mono-tabular text-xl font-bold text-primary">
                 {formatTokenAmount(
-                  outgoingByToken[0].amount,
-                  outgoingByToken[0].symbol,
-                  outgoingByToken[0].decimals,
+                  outgoingByToken[0]?.amount ?? 0n,
+                  outgoingByToken[0]?.symbol ?? "",
+                  outgoingByToken[0]?.decimals ?? 7,
                   4
                 )}
               </p>
             </div>
           ) : (
             <div className="card px-5 py-3 text-right">
-              <p className="text-xs text-muted">Total outgoing commitment (per token)</p>
+              <p className="text-xs text-muted">{isFiltered ? "Filtered total (per token, current view)" : "Total outgoing commitment (per token, full wallet)"}</p>
               <ul className="mt-1 space-y-0.5">
                 {outgoingByToken.map((group) => (
                   <li key={group.contractId} className="mono-tabular text-sm font-bold text-primary">
@@ -148,6 +137,32 @@ export default function SendingPage() {
                 ))}
               </ul>
             </div>
+          )}
+          {!isLoading && !error && scheduledByToken.length > 0 && (
+            hasSingleScheduledToken ? (
+              <div className="card px-5 py-3 text-right">
+                <p className="text-xs text-muted">Scheduled (not yet started)</p>
+                <p className="mono-tabular text-xl font-bold text-accent">
+                  {formatTokenAmount(
+                    scheduledByToken[0]?.amount ?? 0n,
+                    scheduledByToken[0]?.symbol ?? "",
+                    scheduledByToken[0]?.decimals ?? 7,
+                    4
+                  )}
+                </p>
+              </div>
+            ) : (
+              <div className="card px-5 py-3 text-right">
+                <p className="text-xs text-muted">Scheduled (per token)</p>
+                <ul className="mt-1 space-y-0.5">
+                  {scheduledByToken.map((group) => (
+                    <li key={group.contractId} className="mono-tabular text-sm font-bold text-accent">
+                      {formatTokenAmount(group.amount, group.symbol, group.decimals, 4)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )
           )}
         </div>
       </div>
@@ -191,15 +206,50 @@ export default function SendingPage() {
           }
         />
       ) : visibleStreams.length === 0 ? (
-        <EmptyState title="No matching streams" description="Try a different status filter or search." />
+        <EmptyState
+          title="No streams match your filters"
+          description="Try a different status filter or search term."
+          action={
+            <button type="button" onClick={clearFilters} className="btn-secondary">
+              Clear filters
+            </button>
+          }
+        />
       ) : (
         <ul className="grid list-none gap-4 p-0 sm:grid-cols-2 lg:grid-cols-3">
           {visibleStreams.map((stream) => (
             <li key={stream.id}>
               <StreamCardWithCancel
                 stream={stream}
-                connectedAddress={wallet.publicKey}
-                onCancelled={refetch}
+                role="sender"
+                isNextToEnd={stream.id === highlightedStreamId}
+                actions={
+                  <div className="flex items-center gap-3">
+                    <Link
+                      href={`/streams/new?recipient=${encodeURIComponent(stream.recipient)}`}
+                      className="text-sm font-medium text-accent hover:underline"
+                    >
+                      New stream to recipient
+                    </Link>
+                    <CancelButton
+                    streamId={stream.id}
+                    senderAddress={stream.sender}
+                    connectedAddress={wallet.publicKey}
+                    cancellable={
+                      stream.cancellable &&
+                      (stream.status === "active" ||
+                        stream.status === "cliff" ||
+                        // The contract allows cancelling any stream that is not
+                        // Cancelled or Completed, including Pending/scheduled ones.
+                        // A scheduled stream that hasn't started refunds the sender in full.
+                        stream.status === "scheduled")
+                    }
+                    tokenSymbol={stream.token.symbol}
+                    tokenDecimals={stream.token.decimals}
+                    onCancelled={refetch}
+                    />
+                  </div>
+                }
               />
             </li>
           ))}

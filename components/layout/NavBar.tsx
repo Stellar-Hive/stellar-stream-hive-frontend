@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { ConnectButton } from "@/components/wallet/ConnectButton";
 import { NetworkBadge } from "@/components/wallet/NetworkBadge";
 import { NETWORK_NOTICE_LABEL } from "@/lib/stellar";
+import { getCurrentTheme, setTheme, subscribeToThemeChanges, type Theme } from "@/lib/theme";
 
 const LINKS = [
   { href: "/streams/new", label: "Create Stream" },
@@ -19,7 +20,12 @@ export function NavBar() {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   const toggleRef = useRef<HTMLButtonElement>(null);
+  const drawerRef = useRef<HTMLElement>(null);
   const docsUrl = process.env.NEXT_PUBLIC_DOCS_URL;
+  // On nested routes (for example /streams/new/...) the section's link keeps an active state:
+  // "page" for the exact route, "true" for a route inside it.
+  const currentFor = (href: string): "page" | "true" | undefined =>
+    pathname === href ? "page" : pathname.startsWith(`${href}/`) ? "true" : undefined;
 
   useEffect(() => {
     if (!mobileOpen) return;
@@ -34,6 +40,27 @@ export function NavBar() {
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [mobileOpen]);
+
+  // Browser Back and Forward change the pathname without clicking a link in the drawer, so close
+  // it whenever the route changes; the active link then shows the new destination.
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [pathname]);
+
+  // Opening the drawer closes the wallet menu (and the reverse), and focus moves into the drawer.
+  useEffect(() => {
+    if (!mobileOpen) return;
+    window.dispatchEvent(new CustomEvent("hive:overlay-open", { detail: "nav" }));
+    drawerRef.current?.querySelector<HTMLElement>("a")?.focus();
+  }, [mobileOpen]);
+
+  useEffect(() => {
+    const onOverlayOpen = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== "nav") setMobileOpen(false);
+    };
+    window.addEventListener("hive:overlay-open", onOverlayOpen);
+    return () => window.removeEventListener("hive:overlay-open", onOverlayOpen);
+  }, []);
 
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-background/80 backdrop-blur">
@@ -51,14 +78,14 @@ export function NavBar() {
           </span>
         )}
 
-        <nav className="hidden items-center gap-1 md:flex">
+        <nav className="hidden items-center gap-1 lg:flex">
           {LINKS.map((link) => (
             <Link
               key={link.href}
               href={link.href}
-              aria-current={pathname === link.href ? "page" : undefined}
+              aria-current={currentFor(link.href)}
               className={`whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium transition ${
-                pathname === link.href ? "bg-surface text-white" : "text-muted hover:text-white"
+                currentFor(link.href) ? "bg-surface text-white" : "text-muted hover:text-white"
               }`}
             >
               {link.label}
@@ -78,13 +105,25 @@ export function NavBar() {
         </nav>
 
         <div className="flex items-center gap-2 sm:gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              const next: Theme = theme === "dark" ? "light" : "dark";
+              setTheme(next);
+              setThemeState(next);
+            }}
+            aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-border p-2 text-xs text-muted hover:text-white"
+          >
+            {theme === "dark" ? "Light" : "Dark"}
+          </button>
           <NetworkBadge />
           <ConnectButton />
           <button
             ref={toggleRef}
             type="button"
             onClick={() => setMobileOpen((o) => !o)}
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-border p-2 text-muted hover:text-white md:hidden"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-border p-2 text-muted hover:text-white lg:hidden"
             aria-label="Toggle navigation menu"
             aria-expanded={mobileOpen}
             aria-controls={MOBILE_MENU_ID}
@@ -103,15 +142,15 @@ export function NavBar() {
       </div>
 
       {mobileOpen && (
-        <nav id={MOBILE_MENU_ID} className="flex flex-col gap-1 border-t border-border px-4 py-3 md:hidden">
+        <nav ref={drawerRef} id={MOBILE_MENU_ID} className="flex flex-col gap-1 border-t border-border px-4 py-3 lg:hidden">
           {LINKS.map((link) => (
             <Link
               key={link.href}
               href={link.href}
               onClick={() => setMobileOpen(false)}
-              aria-current={pathname === link.href ? "page" : undefined}
+              aria-current={currentFor(link.href)}
               className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
-                pathname === link.href ? "bg-surface text-white" : "text-muted hover:text-white"
+                currentFor(link.href) ? "bg-surface text-white" : "text-muted hover:text-white"
               }`}
             >
               {link.label}

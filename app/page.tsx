@@ -72,6 +72,15 @@ export default function LandingPage() {
                 View My Streams
               </Link>
             </div>
+            <a
+              href="https://www.freighter.app/"
+              target="_blank"
+              rel="noreferrer"
+              className="mt-4 inline-block text-sm text-muted underline hover:text-white"
+            >
+              New to Stellar? Install the Freighter wallet to get started
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
           </div>
 
           <LiveDemo />
